@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ReceiptOps: the shop day book for Ghanaian small businesses</title>
+  <meta name="description" content="Record sales, issue receipts, reconcile MoMo and bank payments, and close the month with clean records. Local first, no account, no fees.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2316211b'/%3E%3Cpath d='M9 5h14v22l-2.3-1.8L18.4 27l-2.4-1.8L13.6 27l-2.3-1.8L9 27z' fill='%23f7f0da'/%3E%3Cpath d='M12.5 11h7M12.5 15h7' stroke='%23b23427' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="topbar">
+    <div class="brand">ReceiptOps<em>the shop day book</em></div>
+    <nav class="topnav" aria-label="Main">
+      <a href="#/dashboard" data-nav="dashboard">Day book</a>
+      <a href="#/receipts" data-nav="receipts">Receipts</a>
+      <a href="#/expenses" data-nav="expenses">Expenses</a>
+      <a href="#/reconciliation" data-nav="reconciliation">Reconciliation <b id="nav-reconcile-count"></b></a>
+      <a href="#/month-end" data-nav="month-end">Month end</a>
+      <button type="button" class="nav-settings" data-action="settings">Business settings</button>
+    </nav>
+  </header>
+
+  <main class="sheet" id="main" tabindex="-1">
+    <div class="margin-rule" aria-hidden="true"></div>
+    <div class="folio" id="folio" aria-hidden="true"></div>
+    <div id="view"></div>
+    <footer class="sheet-foot">
+      <span>Black ink for sales, carbon blue for money collected, red for what is still owed.</span>
+      <span class="foot-note">Records live only in this browser.</span>
+    </footer>
+  </main>
+
+  <div id="dialog-root"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="print-sheet" id="print-sheet" aria-hidden="true"></div>
+
+  <noscript>
+    <p style="padding: 24px; color: #f7f0da;">ReceiptOps needs JavaScript to record receipts. Your records never leave this browser.</p>
+  </noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
