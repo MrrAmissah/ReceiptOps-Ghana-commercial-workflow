@@ -5,6 +5,8 @@ shop day book: a ruled ledger page on the desk. Record sales, issue
 receipts, tick MoMo and bank payments off against the statement, and rule
 off the month with clean records.
 
+**Live demo:** https://mrramissah.github.io/ReceiptOps-Ghana-commercial-workflow/
+
 Built for the shop that takes cash at the counter, MTN MoMo on the phone,
 Telecel Cash from one customer and a bank transfer from another, then tries
 to make it all agree at month end.
