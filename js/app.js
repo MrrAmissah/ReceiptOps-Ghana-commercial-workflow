@@ -22,7 +22,6 @@ import {
   filterReceipts,
   filterExpenses,
   dashboardStats,
-  weeklySales,
   monthEndSummary,
   reconciliationRows,
   reconciliationSummary,
@@ -134,7 +133,8 @@ function snapshot() {
 
 // ---------- Routing ----------
 
-const ROUTES = ["dashboard", "receipts", "expenses", "reconciliation", "month-end"];
+const ROUTES = ["dashboard", "receipts", "owed", "expenses", "reconciliation", "month-end"];
+let inboxSel = null;
 
 function currentRoute() {
   const route = location.hash.replace(/^#\//, "").split("?")[0];
@@ -147,270 +147,295 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
 });
 
-// ---------- Chrome (top bar, counts, folio) ----------
+// ---------- Chrome (sidebar, badges) ----------
 
 
+let lastNavRoute = null;
 function renderChrome() {
   const route = currentRoute();
   document.querySelectorAll("[data-nav]").forEach((link) => {
     if (link.dataset.nav === route) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
+  // Mobile nav is one scrolling row: keep the current page in view.
+  if (route !== lastNavRoute && window.innerWidth <= 760) {
+    const active = document.querySelector('[data-nav][aria-current="page"]');
+    if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  lastNavRoute = route;
   const stats = dashboardStats(state, selectedMonth);
   document.getElementById("nav-reconcile-count").textContent = stats.awaitingCount || "";
-  const [year, month] = selectedMonth.split("-");
-  const monthShort = new Date(Number(year), Number(month) - 1, 1)
-    .toLocaleDateString("en-GH", { month: "short" });
-  document.getElementById("folio").innerHTML =
-    `folio<span>${Number(month)}</span>${monthShort}<br>${year}`;
+  document.getElementById("nav-owed-badge").textContent =
+    stats.outstandingPesewas > 0 ? amtTrim(stats.outstandingPesewas) : "";
+  const place = state.business.location ? `, ${state.business.location.replace(/ \(sample\)$/, "")}` : "";
+  document.getElementById("shop-line").textContent = `${state.business.name}${place}${state.sample ? " (sample)" : ""}`;
+  document.getElementById("side-foot").innerHTML =
+    `${esc(monthLabel(selectedMonth))}<br>Sales <b>${esc(formatGHS(stats.salesPesewas))}</b>`;
+  document.getElementById("foot-sample").textContent = state.sample
+    ? "Sample shop with fictional records."
+    : "";
 }
 
-// Figure without the currency mark, for ruled columns headed GH₵.
+// Figure without the currency mark, for columns and badges.
 function amt(pesewas) {
   return formatGHS(pesewas).replace(/^-GH₵/, "−").replace(/^GH₵/, "");
 }
-
-function acctRow(label, pesewas, cls = "", labelCls = "") {
-  return `<div class="row ${cls}"><span class="${labelCls}">${label}</span><span class="dots"></span><span class="amt">${amt(pesewas)}</span></div>`;
+// Whole cedis without pesewas when the amount is exact, for hero figures.
+function amtTrim(pesewas) {
+  return amt(pesewas).replace(/\.00$/, "");
 }
 
+const ICONS = {
+  check: '<path d="M4.5 12.5 9.5 17.5 19.5 6.5"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  arrow: '<path d="M4 12h15M13.5 6l6 6-6 6"/>',
+  wallet: '<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M4 10h16"/>',
+  chat: '<path d="M20 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.2A8 8 0 1 1 20 12z"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01"/>',
+  download: '<path d="M12 4v11M7 11l5 5 5-5"/><path d="M4.5 20h15"/>',
+  question: '<circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12.5V14"/><path d="M12 17h.01"/>',
+};
+function icon(name, small = true) {
+  return `<svg class="ic${small ? " sm" : ""}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+}
+const AV_TINTS = ["amber", "blue", "green", "plum"];
+function avatar(name, small = false) {
+  const parts = String(name || "?").trim().split(/\s+/);
+  const initials = (parts[0][0] || "?") + (parts.length > 1 ? parts[parts.length - 1][0] : "");
+  let hash = 0;
+  for (const ch of String(name)) hash = (hash * 31 + ch.charCodeAt(0)) % 997;
+  return `<span class="av${small ? " sm" : ""} ${AV_TINTS[hash % AV_TINTS.length]}" aria-hidden="true">${esc(initials.toUpperCase())}</span>`;
+}
+function channelPill(methodId) {
+  const method = METHODS.find((m) => m.id === methodId);
+  const label = method ? method.short : methodId;
+  return `<span class="chan"><i class="cdot ${esc(methodId)}"></i>${esc(label)}</span>`;
+}
+function notPaidPill() {
+  return `<span class="chan none"><i class="cdot wait"></i>Not paid</span>`;
+}
+function statusPill(status) {
+  const ic = status === "paid" ? icon("check") : status === "overpaid" ? "" : icon("clock");
+  const label = status === "unpaid" ? "Owed" : statusLabel(status);
+  return `<span class="pill ${status}">${ic}${esc(label)}</span>`;
+}
 function stampFor(status) {
-  return `<span class="stamp ${status}">${statusLabel(status)}</span>`;
+  return statusPill(status);
 }
-
+function acctRow(label, pesewas, cls = "") {
+  return `<div class="row ${cls}"><span>${label}</span><span class="amt">${amt(pesewas)}</span></div>`;
+}
+function sampleLine() {
+  if (!state.sample) return "";
+  return `<p class="sample-line"><span class="sample-tag">Sample data</span> Fictional shop, so you can look around safely.
+    <button type="button" data-action="start-fresh">Start with my own business</button></p>`;
+}
+function monthPicker() {
+  return `<div class="month-picker"><label for="month-input">Month</label><input type="month" id="month-input" value="${selectedMonth}"></div>`;
+}
 function pageHead(titleHtml, sub, actionsHtml = "") {
   return `
-    <div class="head">
-      <div>
-        <h1>${titleHtml}</h1>
-        <p class="sub">${sub}</p>
-        ${
-          state.sample
-            ? `<p class="sample-line">Sample shop. <button type="button" data-action="start-fresh">Start with my own business</button></p>`
-            : ""
-        }
-      </div>
-      <div class="actions">
-        <div class="month-picker">
-          <label for="month-input">Month</label><input type="month" id="month-input" value="${selectedMonth}">
-        </div>
-        ${actionsHtml}
-      </div>
+    <div class="top">
+      <div class="eyebrow">${esc(monthLabel(selectedMonth))}</div>
+      <div class="head-actions">${monthPicker()}${actionsHtml}</div>
     </div>
-    <div class="thickrule"></div>`;
+    <h1 class="page-title">${titleHtml}</h1>
+    ${sub ? `<p class="sub">${sub}</p>` : ""}
+    ${sampleLine()}`;
 }
-
 function shortDate(dateString) {
   return formatDate(dateString).replace(/ \d{4}$/, "");
 }
-
 function receiptWhat(receipt) {
   const first = receipt.items[0];
   const extra = receipt.items.length > 1 ? ` and ${receipt.items.length - 1} more` : "";
-  return `${first ? first.description : "Sale"}${extra} · No. ${receipt.number.slice(-4)} · ${methodLabel(receipt.method)}`;
+  return `${first ? first.description : "Sale"}${extra}`;
+}
+function ageLabel(dateString) {
+  const [y, m, d] = String(dateString).split("-").map(Number);
+  const then = new Date(y, m - 1, d);
+  const now = new Date();
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - then) / 86400000);
+  if (days <= 0) return "today";
+  if (days === 1) return "1 day";
+  return `${days} days`;
+}
+function whatsappLink(receipt, balancePesewas) {
+  const digits = String(receipt.phone || "").replace(/\D/g, "");
+  if (!digits || state.sample) return "";
+  const intl = digits.startsWith("233") ? digits : digits.startsWith("0") ? `233${digits.slice(1)}` : digits;
+  const text = `Hello ${receipt.customer}, a friendly reminder from ${state.business.name}: ${formatGHS(balancePesewas)} is still owed on receipt ${receipt.number}. Thank you.`;
+  return `https://wa.me/${intl}?text=${encodeURIComponent(text)}`;
 }
 
-// ---------- Dashboard ----------
+// ---------- Dashboard: money home (frame A) ----------
 
+function cashflowWeeks() {
+  const labels = ["1–7", "8–14", "15–21", "22–end"];
+  const weeks = labels.map((label) => ({ label, inPesewas: 0, outPesewas: 0 }));
+  const bucket = (date) => Math.min(3, Math.floor((Number(date.slice(8, 10)) - 1) / 7));
+  for (const pay of state.payments) {
+    if (pay.date.slice(0, 7) === selectedMonth) weeks[bucket(pay.date)].inPesewas += Number(pay.amountPesewas) || 0;
+  }
+  for (const exp of state.expenses) {
+    if (exp.date.slice(0, 7) === selectedMonth) weeks[bucket(exp.date)].outPesewas += Number(exp.amountPesewas) || 0;
+  }
+  return weeks;
+}
 
 function dashboardView() {
   const stats = dashboardStats(state, selectedMonth);
-  const weeks = weeklySales(state, selectedMonth);
-  const peak = Math.max(...weeks.map((w) => w.totalPesewas), 0);
-  const monthReceipts = filterReceipts(state.receipts, state.payments, { month: selectedMonth });
-  const recent = monthReceipts.slice(0, 4);
+  const weeks = cashflowWeeks();
+  const peak = Math.max(...weeks.flatMap((w) => [w.inPesewas, w.outPesewas]), 1);
   const summary = monthEndSummary(state, selectedMonth);
   const hasData = stats.receiptCount > 0 || stats.expenseCount > 0;
-  const latest = monthReceipts.find((r) => receiptBalancePesewas(r, state.payments) <= 0) || monthReceipts[0] || null;
+  const monthName = monthLabel(selectedMonth).split(" ")[0];
+  const chartLabel = `Cashflow by week in ${monthLabel(selectedMonth)}. ` +
+    weeks.map((w) => `${w.label}: in ${formatGHS(w.inPesewas)}, out ${formatGHS(w.outPesewas)}.`).join(" ");
 
-  const stubCopy = latest
-    ? (() => {
-        const totals = receiptTotals(latest);
-        const paid = receiptPaidPesewas(latest, state.payments);
-        const balance = totals.totalPesewas - paid;
-        const status = receiptStatus(latest, state.payments);
-        const lastPayment = state.payments
-          .filter((pay) => pay.receiptId === latest.id)
-          .slice(-1)[0];
-        return `
-      <h3>Receipt copy, tear off</h3>
-      <div class="shop">${esc(state.business.name)}</div>
-      <p class="meta">${esc(latest.number)} · ${formatDate(latest.date)}<br>${esc(latest.customer)}</p>
-      <div class="items">
-        ${latest.items
-          .map(
-            (item) => `<div class="row"><span>${esc(item.description)}</span><span class="qty">${esc(item.qty)}×${amt(item.unitPesewas).replace(/\.00$/, "")}</span><span class="dots"></span><span class="line-amt">${amt(Math.round(item.qty * item.unitPesewas))}</span></div>`,
-          )
-          .join("")}
-        ${totals.discountPesewas > 0 ? `<div class="row"><span>Discount</span><span class="dots"></span><span class="line-amt">−${amt(totals.discountPesewas)}</span></div>` : ""}
-        ${totals.taxPesewas > 0 ? `<div class="row"><span>Tax ${esc(totals.taxRatePercent)}%</span><span class="dots"></span><span class="line-amt">${amt(totals.taxPesewas)}</span></div>` : ""}
-      </div>
-      <div class="grand"><span>Total</span><span class="amt">${formatGHS(totals.totalPesewas)}</span></div>
-      ${
-        paid > 0
-          ? `<p class="paidline"><span>Paid, ${esc(methodLabel(latest.method).toLowerCase())}${lastPayment && lastPayment.reference ? `<br>ref ${esc(lastPayment.reference)}` : ""}</span><span>${amt(paid)}</span></p>`
-          : `<p class="paidline"><span>Nothing paid yet</span><span>${amt(0)}</span></p>`
-      }
-      ${
-        balance < 0
-          ? `<p class="over">${formatGHS(Math.abs(balance))} overpaid, kept as credit.</p>`
-          : balance > 0
-            ? `<p class="over">${formatGHS(balance)} still owed.</p>`
-            : ""
-      }
-      <span class="stamp big ${status}">${statusLabel(status)}</span>
-      <div class="tear"><span>TEAR HERE</span></div>`;
-      })()
-    : `<h3>Receipt copy, tear off</h3>
-       <p class="quiet">No receipt issued this month yet.</p>
-       <div class="tear"><span>TEAR HERE</span></div>`;
+  const latest = [
+    ...filterReceipts(state.receipts, state.payments, { month: selectedMonth }).map((receipt) => ({
+      kind: "receipt", date: receipt.date, receipt,
+      total: receiptTotals(receipt).totalPesewas,
+      status: receiptStatus(receipt, state.payments),
+    })),
+    ...filterExpenses(state.expenses, { month: selectedMonth }).map((expense) => ({
+      kind: "expense", date: expense.date, expense, total: expense.amountPesewas,
+    })),
+  ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).slice(0, 5);
+
+  const owedStrip = summary.outstanding.length > 0
+    ? `<div class="owed-strip">
+         <div>
+           <h2>${icon("clock", false)}${formatGHS(stats.outstandingPesewas)} still owed</h2>
+           <p>${summary.outstanding.length} customer${summary.outstanding.length === 1 ? "" : "s"} to chase</p>
+         </div>
+         <div class="people">
+           ${summary.outstanding.slice(0, 3).map(({ receipt, balancePesewas }) => `
+             <a class="person" href="#/owed">${avatar(receipt.customer, true)}${esc(receipt.customer)}<span class="p-amt">${amtTrim(balancePesewas)}</span>${icon("arrow")}</a>`).join("")}
+         </div>
+       </div>`
+    : hasData
+      ? `<div class="settled-strip">${icon("check", false)}Nobody owes you for ${esc(monthName)}. Every customer has settled.</div>`
+      : "";
 
   return `
-  <div class="page-grid">
-    <div class="page-main">
-      ${pageHead(
-        esc(state.business.name),
-        `Day book for ${esc(monthLabel(selectedMonth))}${state.business.location ? `, ${esc(state.business.location.replace(/ \(sample\)$/, ""))}` : ""}.`,
-        `<button type="button" class="btn" data-action="new-receipt">+ New receipt</button>
-         <button type="button" class="btn-text quiet-action" data-action="new-expense">Record expense</button>`,
-      )}
-      ${
-        !hasData
-          ? `<div class="empty">
-               <h3>A blank page for ${esc(monthLabel(selectedMonth))}</h3>
-               <p>Issue your first receipt and the day book starts keeping score.</p>
-               <button type="button" class="btn" data-action="new-receipt">New receipt</button>
-             </div>`
-          : `
-      <div class="account-wrap">
-        <section aria-label="Month summary">
-          <h2>The month so far, <span class="note">ruled off</span></h2>
-          <div class="acct">
-            <div class="row head-row"><span></span><span class="dots" style="border:none"></span><span class="amt">GH₵</span></div>
-            ${acctRow(`Sales invoiced (${stats.receiptCount} receipt${stats.receiptCount === 1 ? "" : "s"})`, stats.salesPesewas)}
-            ${acctRow("Money collected", stats.collectedPesewas, "carbon")}
-            <div class="row redink"><span>Expenses paid (${stats.expenseCount} entr${stats.expenseCount === 1 ? "y" : "ies"})</span><span class="dots"></span><span class="amt">(${amt(stats.expensesPesewas)})</span></div>
-            <div class="row total"><span class="lbl">Net cash in hand</span><span class="dots"></span><span class="amt">${amt(stats.netPesewas)}</span></div>
-          </div>
-        </section>
-        <section aria-label="Sales by week">
-          <h2>Sales by week</h2>
-          <div class="acct week-tally">
-            ${weeks
-              .map(
-                (week) => `<div class="row ${week.totalPesewas === peak && peak > 0 ? "peak" : ""}"><span>${week.label}</span><span class="dots"></span><span class="amt">${amt(week.totalPesewas)}</span></div>`,
-              )
-              .join("")}
-          </div>
-        </section>
-      </div>
-
-      <section class="section" aria-labelledby="recent-heading">
-        <div class="section-head">
-          <h2 id="recent-heading">Latest entries</h2>
-          <a href="#/receipts">all ${stats.receiptCount} receipts</a>
-        </div>
-        ${receiptsTable(recent, { compact: true })}
-      </section>`
-      }
+  <div class="top">
+    <div class="eyebrow">${esc(monthLabel(selectedMonth))}</div>
+    <div class="head-actions">${monthPicker()}
+      <button type="button" class="btn" data-action="new-receipt">${icon("plus")}New receipt</button>
     </div>
-
-    <aside class="stub" aria-label="Receipt copy and balances">
-      ${stubCopy}
-      <section>
-        <h3>Still owed to the shop</h3>
-        ${
-          summary.outstanding.length === 0
-            ? `<p class="quiet">Every customer has settled.</p>`
-            : `${summary.outstanding
-                .slice(0, 4)
-                .map(
-                  (row) => `<div class="owedrow"><span>${esc(row.receipt.customer)}<small>${receiptStatus(row.receipt, state.payments) === "partial" ? "part paid" : "nothing paid yet"} · ${shortDate(row.receipt.date)}</small></span><span class="amt">${amt(row.balancePesewas)}</span></div>`,
-                )
-                .join("")}
-               <div class="owedtotal"><span>Total owed</span><span class="amt">${formatGHS(stats.outstandingPesewas)}</span></div>`
-        }
-      </section>
-      <section>
-        <h3>Waiting on the statement</h3>
-        ${
-          stats.awaitingCount > 0
-            ? `<p class="recon"><b>${formatGHS(stats.awaitingPesewas)}</b> · ${stats.awaitingCount} payment${stats.awaitingCount === 1 ? "" : "s"} not ticked off.</p>
-               <a class="btn carbon-btn" href="#/reconciliation">Check the statement</a>`
-            : `<p class="recon">Nothing waiting.</p>
-               <a class="btn carbon-btn" href="#/month-end">Rule off the month</a>`
-        }
-      </section>
-    </aside>
-  </div>`;
+  </div>
+  ${sampleLine()}
+  <div class="hero">
+    <div>
+      <h1 class="lede">Money left this month</h1>
+      <div class="amount${stats.netPesewas < 0 ? " neg" : ""}"><small>GH₵</small> ${amtTrim(stats.netPesewas)}</div>
+      <div class="stats">
+        <span><i class="dot in"></i>Collected <b>${formatGHS(stats.collectedPesewas)}</b></span>
+        <span><i class="dot out"></i>Spent <b>${formatGHS(stats.expensesPesewas)}</b></span>
+        <span><i class="dot sold"></i>Sold <b>${formatGHS(stats.salesPesewas)}</b></span>
+      </div>
+      ${stats.awaitingCount > 0 ? `<p class="sub">${formatGHS(stats.awaitingPesewas)} in ${stats.awaitingCount} payment${stats.awaitingCount === 1 ? "" : "s"} still to reconcile. <a href="#/reconciliation">Check the statement</a></p>` : ""}
+    </div>
+    <div class="flow" role="img" aria-label="${esc(chartLabel)}">
+      <h2>Cashflow</h2>
+      <div class="when">${esc(monthName)}, by week</div>
+      <div class="chart">
+        ${weeks.map((w) => `
+          <div class="week">
+            <div class="bar in" style="height:${w.inPesewas ? Math.max(3, Math.round((w.inPesewas / peak) * 100)) : 0}%" title="${w.label} ${esc(monthName)} · In ${formatGHS(w.inPesewas)}"></div>
+            <div class="bar out" style="height:${w.outPesewas ? Math.max(3, Math.round((w.outPesewas / peak) * 100)) : 0}%" title="${w.label} ${esc(monthName)} · Out ${formatGHS(w.outPesewas)}"></div>
+          </div>`).join("")}
+      </div>
+      <div class="week-labels">${weeks.map((w) => `<span>${w.label}</span>`).join("")}</div>
+      <div class="legend">
+        <span><i class="dot in"></i>In <b>${amtTrim(stats.collectedPesewas)}</b></span>
+        <span><i class="dot out"></i>Out <b>${amtTrim(stats.expensesPesewas)}</b></span>
+      </div>
+    </div>
+  </div>
+  ${owedStrip}
+  <section class="section" aria-labelledby="latest-heading">
+    <div class="sec-head">
+      <h2 id="latest-heading">Latest</h2>
+      <a class="more" href="#/receipts">All entries${icon("arrow")}</a>
+    </div>
+    ${!hasData
+      ? `<div class="card empty">
+           <h3>Nothing recorded for ${esc(monthLabel(selectedMonth))} yet</h3>
+           <p>Issue your first receipt and the money home starts keeping score.</p>
+           <button type="button" class="btn" data-action="new-receipt">New receipt</button>
+           <button type="button" class="btn ghost" data-action="new-expense">Record expense</button>
+         </div>`
+      : `<div class="card card-clip"><div class="table-wrap">
+          <table class="data latest-table">
+            <thead><tr><th scope="col">Entry</th><th scope="col" class="hide-mobile">Paid by</th><th scope="col">Status</th><th scope="col" class="num">Amount</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <tbody>
+            ${latest.map((row) => row.kind === "receipt" ? `
+              <tr>
+                <td><div class="entry">${avatar(row.receipt.customer)}<div><div class="who">${esc(row.receipt.customer)}</div><div class="what">${shortDate(row.receipt.date)} · ${esc(receiptWhat(row.receipt))}</div></div></div></td>
+                <td class="hide-mobile">${row.status === "unpaid" ? notPaidPill() : channelPill(row.receipt.method)}</td>
+                <td>${statusPill(row.status)}</td>
+                <td class="amt num">${amtTrim(row.total)}</td>
+                <td><div class="row-actions"><button type="button" class="btn-text" data-action="view-receipt" data-id="${row.receipt.id}">View</button></div></td>
+              </tr>` : `
+              <tr>
+                <td><div class="entry"><span class="av grey" aria-hidden="true">${icon("wallet", false)}</span><div><div class="who">${esc(row.expense.vendor || row.expense.category)}</div><div class="what">${shortDate(row.expense.date)} · ${esc(row.expense.category)}</div></div></div></td>
+                <td class="hide-mobile">${channelPill(row.expense.method)}</td>
+                <td><span class="pill expense">Expense</span></td>
+                <td class="amt neg num">−${amtTrim(row.total)}</td>
+                <td><div class="row-actions"><button type="button" class="btn-text" data-action="edit-expense" data-id="${row.expense.id}">Edit</button></div></td>
+              </tr>`).join("")}
+            </tbody>
+          </table>
+        </div></div>`}
+  </section>`;
 }
 
-
-function receiptsTable(receipts, { compact = false } = {}) {
+function receiptsTable(receipts) {
   if (receipts.length === 0) {
-    return `<div class="empty">
-      <h3>No entries match</h3>
-      <p>Try a different search or filter.</p>
+    return `<div class="card empty">
+      <h3>No receipts match</h3>
+      <p>Try a different search or filter, or issue a new receipt.</p>
       <button type="button" class="btn" data-action="new-receipt">New receipt</button>
     </div>`;
   }
-  const total = receipts.reduce((s, r) => s + receiptTotals(r).totalPesewas, 0);
+  const total = receipts.reduce((sum, r) => sum + receiptTotals(r).totalPesewas, 0);
   return `
-    <div class="table-wrap">
+    <div class="card card-clip"><div class="table-wrap">
       <table class="data">
-        <thead>
-          <tr>
-            <th scope="col">Date</th>
-            <th scope="col">Customer</th>
-            <th scope="col" class="num hide-mobile">Amount</th>
-            <th scope="col" class="num hide-mobile">Collected</th>
-            <th scope="col" class="num">Balance</th>
-            <th scope="col"><span class="visually-hidden">Actions</span></th>
-          </tr>
-        </thead>
+        <thead><tr>
+          <th scope="col">Customer</th>
+          <th scope="col" class="hide-mobile">Paid by</th>
+          <th scope="col" class="hide-mobile">Status</th>
+          <th scope="col" class="num">Amount</th>
+          <th scope="col"><span class="visually-hidden">Actions</span></th>
+        </tr></thead>
         <tbody>
-          ${receipts
-            .map((receipt) => {
-              const totals = receiptTotals(receipt);
-              const status = receiptStatus(receipt, state.payments);
-              const paid = receiptPaidPesewas(receipt, state.payments);
-              const balance = totals.totalPesewas - paid;
-              return `
-              <tr>
-                <td class="date">${shortDate(receipt.date)}</td>
-                <td>
-                  <span class="cell-main">${esc(receipt.customer)}</span><br>
-                  <span class="cell-sub">${esc(receiptWhat(receipt))}</span>
-                  ${status !== "paid" ? `<br>${stampFor(status)}` : ""}
-                </td>
-                <td class="amt num hide-mobile">${amt(totals.totalPesewas)}</td>
-                <td class="amt paid num hide-mobile">${paid > 0 ? amt(paid) : `<span class="nil">not yet</span>`}</td>
-                <td class="amt num ${balance > 0 ? "bal" : ""}">${
-                  balance > 0
-                    ? amt(balance)
-                    : balance < 0
-                      ? `<span class="nil">${amt(Math.abs(balance))} over</span>`
-                      : `<span class="nil">settled</span>`
-                }</td>
-                <td>
-                  <div class="row-actions">
-                    <button type="button" class="btn-text" data-action="view-receipt" data-id="${receipt.id}">View copy</button>
-                  </div>
-                </td>
-              </tr>`;
-            })
-            .join("")}
+          ${receipts.map((receipt) => {
+            const totals = receiptTotals(receipt);
+            const status = receiptStatus(receipt, state.payments);
+            const balance = totals.totalPesewas - receiptPaidPesewas(receipt, state.payments);
+            return `
+            <tr>
+              <td><div class="entry">${avatar(receipt.customer)}<div>
+                <div class="who-row"><span class="who">${esc(receipt.customer)}</span><span class="receipt-no mono">${esc(receipt.number)}</span></div>
+                <div class="what">${shortDate(receipt.date)} · ${esc(receiptWhat(receipt))}</div>
+              </div></div></td>
+              <td class="hide-mobile">${status === "unpaid" ? notPaidPill() : channelPill(receipt.method)}</td>
+              <td class="hide-mobile">${statusPill(status)}</td>
+              <td class="amt num"><span class="visually-hidden">${esc(statusLabel(status))}, </span>${amt(totals.totalPesewas)}${balance > 0 ? `<span class="amt-sub owed${balance === totals.totalPesewas ? " full" : ""}">${balance === totals.totalPesewas ? "owed" : `${amt(balance)} owed`}</span>` : balance < 0 ? `<span class="amt-sub">${amt(Math.abs(balance))} over</span>` : ""}</td>
+              <td><div class="row-actions">
+                ${balance > 0 ? `<button type="button" class="btn-text" data-action="record-payment" data-id="${receipt.id}" aria-label="Record payment for ${esc(receipt.customer)}">Record</button>` : ""}
+                <button type="button" class="btn-text" data-action="view-receipt" data-id="${receipt.id}" aria-label="View copy for ${esc(receipt.customer)}">View</button>
+              </div></td>
+            </tr>`;
+          }).join("")}
         </tbody>
       </table>
-      ${
-        compact
-          ? ""
-          : `<div class="table-foot">
-               <span></span>
-               <span class="foot-total">Total ${formatGHS(total)}</span>
-             </div>`
-      }
-    </div>`;
+      <div class="table-foot"><span>${receipts.length} receipt${receipts.length === 1 ? "" : "s"}</span><span class="foot-total">Total ${formatGHS(total)}</span></div>
+    </div></div>`;
 }
 
 // ---------- Receipts view ----------
@@ -421,100 +446,74 @@ function receiptsView() {
     ...filters.receipts,
   });
   return `
-  <div class="page">
-    ${pageHead(
-      "Receipts, entered",
-      `Every sale for ${esc(monthLabel(selectedMonth))}.`,
-      `<button type="button" class="btn" data-action="new-receipt">+ New receipt</button>`,
-    )}
-    <section class="section" aria-label="Receipt list">
-      <form class="filters" id="receipt-filters">
-        <div class="field grow">
-          <label for="receipt-search">Search</label>
-          <input type="search" id="receipt-search" placeholder="Customer, receipt number or phone"
-                 value="${esc(filters.receipts.query)}" autocomplete="off">
-        </div>
-        <div class="field">
-          <label for="receipt-status">Status</label>
-          <select id="receipt-status">
-            <option value="">All statuses</option>
-            ${["paid", "partial", "unpaid", "overpaid"]
-              .map(
-                (s) =>
-                  `<option value="${s}" ${filters.receipts.status === s ? "selected" : ""}>${statusLabel(s)}</option>`,
-              )
-              .join("")}
-          </select>
-        </div>
-        <div class="field">
-          <label for="receipt-method">Method</label>
-          <select id="receipt-method">
-            <option value="">All methods</option>
-            ${METHODS.map(
-              (m) =>
-                `<option value="${m.id}" ${filters.receipts.method === m.id ? "selected" : ""}>${m.label}</option>`,
-            ).join("")}
-          </select>
-        </div>
-      </form>
-      <div id="receipt-results">${receiptsTable(receipts)}</div>
-    </section>
-  </div>`;
+  ${pageHead("Receipts", `Every sale for ${esc(monthLabel(selectedMonth))}. Status follows the payments recorded, never a typed label.`,
+    `<button type="button" class="btn" data-action="new-receipt">${icon("plus")}New receipt</button>`)}
+  <form class="filters" id="receipt-filters">
+    <div class="field grow">
+      <label for="receipt-search">Search</label>
+      <input type="search" id="receipt-search" placeholder="Customer, receipt number or phone"
+             value="${esc(filters.receipts.query)}" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="receipt-status">Status</label>
+      <select id="receipt-status">
+        <option value="">All statuses</option>
+        ${["paid", "partial", "unpaid", "overpaid"].map((st) =>
+          `<option value="${st}" ${filters.receipts.status === st ? "selected" : ""}>${statusLabel(st)}</option>`).join("")}
+      </select>
+    </div>
+    <div class="field">
+      <label for="receipt-method">Method</label>
+      <select id="receipt-method">
+        <option value="">All methods</option>
+        ${METHODS.map((m) =>
+          `<option value="${m.id}" ${filters.receipts.method === m.id ? "selected" : ""}>${m.label}</option>`).join("")}
+      </select>
+    </div>
+  </form>
+  <section class="section" aria-label="Receipt list" data-tight="1">
+    <div id="receipt-results">${receiptsTable(receipts)}</div>
+  </section>`;
 }
 
 // ---------- Expenses view ----------
 
-
 function expensesTable(expenses) {
   if (expenses.length === 0) {
-    return `<div class="empty">
+    return `<div class="card empty">
       <h3>No expenses match</h3>
-      <p>Record money out as it happens.</p>
+      <p>Record money out as it happens, with how it was paid.</p>
       <button type="button" class="btn" data-action="new-expense">Record expense</button>
     </div>`;
   }
-  const total = expenses.reduce((s, e) => s + e.amountPesewas, 0);
+  const total = expenses.reduce((sum, e) => sum + e.amountPesewas, 0);
   return `
-    <div class="table-wrap">
+    <div class="card card-clip"><div class="table-wrap">
       <table class="data">
-        <thead>
-          <tr>
-            <th scope="col">Date</th>
-            <th scope="col">Money out</th>
-            <th scope="col" class="hide-mobile">Paid by</th>
-            <th scope="col" class="num">Amount</th>
-            <th scope="col"><span class="visually-hidden">Actions</span></th>
-          </tr>
-        </thead>
+        <thead><tr>
+          <th scope="col">Money out</th>
+          <th scope="col" class="hide-mobile">Paid by</th>
+          <th scope="col" class="num">Amount</th>
+          <th scope="col"><span class="visually-hidden">Actions</span></th>
+        </tr></thead>
         <tbody>
-          ${expenses
-            .map(
-              (expense) => `
+          ${expenses.map((expense) => `
             <tr>
-              <td class="date">${shortDate(expense.date)}</td>
-              <td>
-                <span class="cell-main">${esc(expense.category)}</span>
-                ${expense.vendor ? `<br><span class="cell-sub">${esc(expense.vendor)}${expense.note ? ` · ${esc(expense.note)}` : ""}</span>` : expense.note ? `<br><span class="cell-sub">${esc(expense.note)}</span>` : ""}
-                ${expense.reference ? `<br><span class="cell-sub mono">ref ${esc(expense.reference)}</span>` : ""}
-              </td>
-              <td class="hide-mobile"><span class="cell-sub" style="font-size:16px">${esc(methodLabel(expense.method))}</span></td>
-              <td class="amt num" style="color:var(--red)">(${amt(expense.amountPesewas)})</td>
-              <td>
-                <div class="row-actions">
-                  <button type="button" class="btn-text" data-action="edit-expense" data-id="${expense.id}">Edit</button>
-                  <button type="button" class="btn-text danger" data-action="delete-expense" data-id="${expense.id}">Delete</button>
-                </div>
-              </td>
-            </tr>`,
-            )
-            .join("")}
+              <td><div class="entry"><span class="av grey" aria-hidden="true">${icon("wallet", false)}</span><div>
+                <div class="who">${esc(expense.vendor || expense.category)}</div>
+                <div class="what">${shortDate(expense.date)} · ${esc(expense.category)}${expense.note ? ` · ${esc(expense.note)}` : ""}${expense.reference ? ` · <span class="mono">ref ${esc(expense.reference)}</span>` : ""}</div>
+              </div></div></td>
+              <td class="hide-mobile">${channelPill(expense.method)}</td>
+              <td class="amt neg num">−${amt(expense.amountPesewas)}</td>
+              <td><div class="row-actions">
+                <button type="button" class="btn-text" data-action="edit-expense" data-id="${expense.id}">Edit</button>
+                <button type="button" class="btn-text danger" data-action="delete-expense" data-id="${expense.id}">Delete</button>
+              </div></td>
+            </tr>`).join("")}
         </tbody>
       </table>
-      <div class="table-foot">
-        <span></span>
-        <span class="foot-total">Total out ${formatGHS(total)}</span>
-      </div>
-    </div>`;
+      <div class="table-foot"><span>${expenses.length} entr${expenses.length === 1 ? "y" : "ies"}</span><span class="foot-total">Total out ${formatGHS(total)}</span></div>
+    </div></div>`;
 }
 
 function expensesView() {
@@ -522,281 +521,305 @@ function expensesView() {
     month: selectedMonth,
     ...filters.expenses,
   });
+  const stats = dashboardStats(state, selectedMonth);
   return `
-  <div class="page">
-    ${pageHead(
-      "Money out, with a reason",
-      `${esc(monthLabel(selectedMonth))}.`,
-      `<button type="button" class="btn" data-action="new-expense">Record expense</button>`,
-    )}
-    <section class="section" aria-label="Expense list">
-      <form class="filters" id="expense-filters">
-        <div class="field grow">
-          <label for="expense-search">Search</label>
-          <input type="search" id="expense-search" placeholder="Category, paid to, note or reference"
-                 value="${esc(filters.expenses.query)}" autocomplete="off">
-        </div>
-        <div class="field">
-          <label for="expense-category">Category</label>
-          <select id="expense-category">
-            <option value="">All categories</option>
-            ${EXPENSE_CATEGORIES.map(
-              (c) =>
-                `<option value="${esc(c)}" ${filters.expenses.category === c ? "selected" : ""}>${esc(c)}</option>`,
-            ).join("")}
-          </select>
-        </div>
-      </form>
-      <div id="expense-results">${expensesTable(expenses)}</div>
-    </section>
+  ${pageHead("Expenses", `${formatGHS(stats.expensesPesewas)} out in ${esc(monthLabel(selectedMonth))}, each with how it was paid.`,
+    `<button type="button" class="btn" data-action="new-expense">${icon("plus")}Record expense</button>`)}
+  <form class="filters" id="expense-filters">
+    <div class="field grow">
+      <label for="expense-search">Search</label>
+      <input type="search" id="expense-search" placeholder="Category, paid to, note or reference"
+             value="${esc(filters.expenses.query)}" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="expense-category">Category</label>
+      <select id="expense-category">
+        <option value="">All categories</option>
+        ${EXPENSE_CATEGORIES.map((c) =>
+          `<option value="${esc(c)}" ${filters.expenses.category === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+      </select>
+    </div>
+  </form>
+  <section class="section" aria-label="Expense list" data-tight="1">
+    <div id="expense-results">${expensesTable(expenses)}</div>
+  </section>`;
+}
+
+// ---------- Owed inbox (frame B) ----------
+
+function inboxItems() {
+  const items = [];
+  for (const receipt of state.receipts) {
+    if (receipt.date.slice(0, 7) !== selectedMonth) continue;
+    const balance = receiptBalancePesewas(receipt, state.payments);
+    if (balance > 0) items.push({ kind: "owed", key: `owed:${receipt.id}`, receipt, amount: balance, date: receipt.date });
+    else if (balance < 0) items.push({ kind: "overpaid", key: `overpaid:${receipt.id}`, receipt, amount: -balance, date: receipt.date });
+  }
+  for (const row of reconciliationRows(state, selectedMonth)) {
+    if (!row.receipt) items.push({ kind: "unmatched", key: `unmatched:${row.payment.id}`, payment: row.payment, amount: row.payment.amountPesewas, date: row.payment.date });
+  }
+  const rank = { owed: 0, unmatched: 1, overpaid: 2 };
+  return items.sort((a, b) => rank[a.kind] - rank[b.kind] || b.amount - a.amount);
+}
+
+function inboxDetail(item, stats) {
+  if (!item) {
+    return `<div class="card detail-card">
+      <p class="eyebrow green">All clear</p>
+      <h2>Nothing needs attention</h2>
+      <p class="meta">No balances owed, no unmatched payments, no overpayments for ${esc(monthLabel(selectedMonth))}.</p>
+      <div class="detail-actions"><a class="btn ghost" href="#/month-end">Go to month end</a></div>
+    </div>`;
+  }
+  if (item.kind === "unmatched") {
+    const pay = item.payment;
+    return `<div class="card detail-card">
+      <p class="eyebrow">Unmatched · ${ageLabel(pay.date)}</p>
+      <h2>${formatGHS(pay.amountPesewas)} with no receipt</h2>
+      <p class="meta">${esc(methodLabel(pay.method))} · ${formatDate(pay.date)}${pay.reference ? ` · <span class="mono">${esc(pay.reference)}</span>` : ""}</p>
+      <div class="lines">
+        <div><span>Received</span><b>${formatGHS(pay.amountPesewas)}</b></div>
+        <div class="bal"><span>Attached to</span><b>No receipt yet</b></div>
+      </div>
+      <div class="detail-actions">
+        <button type="button" class="btn" data-action="link-payment" data-id="${pay.id}">Link to a receipt</button>
+        <button type="button" class="btn ghost" data-action="toggle-reconciled" data-id="${pay.id}">${pay.reconciled ? "Mark not reconciled" : "Mark reconciled"}</button>
+        <button type="button" class="btn-text danger" data-action="delete-payment" data-id="${pay.id}">Delete this payment</button>
+      </div>
+      <p class="detail-note">Whose money is this? Link it once you know, and the receipt balance updates by itself.</p>
+    </div>`;
+  }
+  const receipt = item.receipt;
+  const totals = receiptTotals(receipt);
+  const paid = receiptPaidPesewas(receipt, state.payments);
+  const wa = item.kind === "owed" ? whatsappLink(receipt, item.amount) : "";
+  return `<div class="card detail-card">
+    <p class="eyebrow${item.kind === "overpaid" ? " green" : ""}">${item.kind === "owed" ? `Owed · ${ageLabel(receipt.date)}` : "Overpaid"}</p>
+    <h2>${esc(receipt.customer)}</h2>
+    <p class="meta">${formatDate(receipt.date)} · ${esc(receiptWhat(receipt))} · <span class="mono">${esc(receipt.number)}</span></p>
+    <div class="lines">
+      <div><span>Receipt total</span><b>${formatGHS(totals.totalPesewas)}</b></div>
+      <div><span>Paid · ${esc(methodLabel(receipt.method))}</span><b>${formatGHS(paid)}</b></div>
+      <div class="bal"><span>${item.kind === "owed" ? "Balance" : "Overpaid by"}</span><b>${formatGHS(item.amount)}</b></div>
+    </div>
+    <div class="detail-actions">
+      ${item.kind === "owed" ? `<button type="button" class="btn" data-action="record-payment" data-id="${receipt.id}">Record payment</button>` : ""}
+      ${wa ? `<a class="btn ghost" href="${wa}" target="_blank" rel="noopener">${icon("chat")}Send WhatsApp reminder</a>` : ""}
+      <button type="button" class="btn ghost" data-action="view-receipt" data-id="${receipt.id}">View receipt copy</button>
+    </div>
+    ${item.kind === "owed"
+      ? `<p class="detail-note">Clearing every balance takes collected to ${formatGHS(stats.collectedPesewas + stats.outstandingPesewas)} and money left to ${formatGHS(stats.netPesewas + stats.outstandingPesewas)}.${state.sample ? " WhatsApp reminders appear with your own records, not sample data." : ""}</p>`
+      : `<p class="detail-note">Kept as credit for this customer. Nothing to chase.</p>`}
+  </div>`;
+}
+
+function owedView() {
+  const stats = dashboardStats(state, selectedMonth);
+  const items = inboxItems();
+  const selected = items.find((i) => i.key === inboxSel) || items[0] || null;
+  return `
+  ${pageHead("Owed", "Who still owes you, and what needs a decision before month end.",
+    `<button type="button" class="btn" data-action="new-receipt">${icon("plus")}New receipt</button>`)}
+  <div class="strip" aria-label="Month summary">
+    <div><p>Sales</p><b>${formatGHS(stats.salesPesewas)}</b></div>
+    <div><p>Collected</p><b>${formatGHS(stats.collectedPesewas)}</b></div>
+    <div><p>Expenses</p><b>${formatGHS(stats.expensesPesewas)}</b></div>
+    <div class="net"><p>Money left</p><b>${formatGHS(stats.netPesewas)}</b></div>
+  </div>
+  <div class="inbox-grid">
+    <div class="card card-clip">
+      <div class="card-head"><h2>Needs attention</h2><span>${items.length} item${items.length === 1 ? "" : "s"}</span></div>
+      ${items.length === 0
+        ? `<div class="empty"><h3>All settled</h3><p>Nobody owes you and every payment has a home.</p></div>`
+        : items.map((item) => {
+            const sel = selected && item.key === selected.key;
+            if (item.kind === "unmatched") {
+              return `<button type="button" class="inbox-row${sel ? " sel" : ""}" data-action="select-inbox" data-id="${item.key}" aria-pressed="${Boolean(sel)}">
+                <span class="av grey" aria-hidden="true">${icon("question", false)}</span>
+                <span><h3>Unmatched ${esc(methodLabel(item.payment.method))} payment</h3>
+                <p>${formatGHS(item.amount)} received ${shortDate(item.date)}${item.payment.reference ? ` · <span class="mono">${esc(item.payment.reference)}</span>` : ""} · no receipt attached</p></span>
+                <span class="row-amt">${amtTrim(item.amount)}<small>match</small></span>
+              </button>`;
+            }
+            const receipt = item.receipt;
+            const paid = receiptPaidPesewas(receipt, state.payments);
+            return `<button type="button" class="inbox-row${sel ? " sel" : ""}" data-action="select-inbox" data-id="${item.key}" aria-pressed="${Boolean(sel)}">
+              ${avatar(receipt.customer)}
+              <span><h3>${item.kind === "owed"
+                ? `${esc(receipt.customer)} owes ${formatGHS(item.amount)}`
+                : `${esc(receipt.customer)} overpaid by ${formatGHS(item.amount)}`}</h3>
+              <p>${esc(receiptWhat(receipt))} ${formatGHS(receiptTotals(receipt).totalPesewas)} · ${paid > 0 ? `${item.kind === "owed" ? "part paid" : "paid"} ${formatGHS(paid)} by ${esc(methodLabel(receipt.method))} · ` : "nothing paid yet · "}issued ${shortDate(receipt.date)}</p></span>
+              <span class="row-amt">${amtTrim(item.amount)}<small>${item.kind === "owed" ? ageLabel(receipt.date) : "credit"}</small></span>
+            </button>`;
+          }).join("")}
+    </div>
+    ${inboxDetail(selected, stats)}
   </div>`;
 }
 
 // ---------- Reconciliation view ----------
 
-
 function reconciliationView() {
   const summary = reconciliationSummary(state, selectedMonth);
   const rows = reconciliationRows(state, selectedMonth);
   return `
-  <div class="page">
-    ${pageHead(
-      "Ticking off the statement",
-      `Statement against receipts. Flags stay in red.`,
-      `<button type="button" class="btn" data-action="new-payment">Add statement payment</button>`,
-    )}
-
-    <div class="account-wrap solo">
-      <section aria-label="Reconciliation summary">
-        <h2>The statement so far, <span class="note">in carbon blue</span></h2>
-        <div class="acct">
-          <div class="row head-row"><span></span><span class="dots" style="border:none"></span><span class="amt">GH₵</span></div>
-          ${acctRow("Expected from electronic receipts", summary.expectedPesewas)}
-          ${acctRow("Recorded on the statement", summary.recordedPesewas, "carbon")}
-          <div class="row ${summary.differencePesewas === 0 ? "" : "redink"}"><span>Difference</span><span class="dots"></span><span class="amt">${summary.differencePesewas > 0 ? "+" : ""}${amt(summary.differencePesewas)}</span></div>
-          <div class="row total"><span class="lbl">Ticked off</span><span class="dots"></span><span class="amt">${amt(summary.reconciledPesewas)}</span></div>
-        </div>
-      </section>
+  ${pageHead("Reconcile", "MoMo and bank payments against their receipts. Tick each one off against the confirmation or statement line.",
+    `<button type="button" class="btn" data-action="new-payment">${icon("plus")}Add statement payment</button>`)}
+  <div class="strip" aria-label="Reconciliation summary">
+    <div><p>Expected</p><b>${formatGHS(summary.expectedPesewas)}</b></div>
+    <div><p>Recorded</p><b>${formatGHS(summary.recordedPesewas)}</b></div>
+    <div class="${summary.differencePesewas === 0 ? "" : "owed-cell"}"><p>Difference</p><b>${summary.differencePesewas > 0 ? "+" : ""}${formatGHS(summary.differencePesewas)}</b></div>
+    <div class="net"><p>Ticked off</p><b>${formatGHS(summary.reconciledPesewas)}</b></div>
+  </div>
+  <section class="section" aria-labelledby="recon-heading">
+    <div class="sec-head">
+      <h2 id="recon-heading">Electronic payments</h2>
+      <p class="section-note">${summary.awaitingCount} waiting · ${summary.flaggedCount} flagged</p>
     </div>
-
-    <section class="section" aria-labelledby="recon-heading">
-      <div class="section-head">
-        <h2 id="recon-heading">Electronic payments</h2>
-        <p class="section-note">${summary.flaggedCount} flagged for attention</p>
-      </div>
-      ${
-        rows.length === 0
-          ? `<div class="empty">
-               <h3>No electronic payments this month</h3>
-               <p>MoMo and bank payments land here, ready to tick off.</p>
-               <button type="button" class="btn" data-action="new-payment">Add statement payment</button>
-             </div>`
-          : `<div class="table-wrap">
-              <table class="data">
-                <thead>
-                  <tr>
-                    <th scope="col">Date</th>
-                    <th scope="col">Payment</th>
-                    <th scope="col" class="hide-mobile">Against receipt</th>
-                    <th scope="col">Check</th>
-                    <th scope="col" class="num">Amount</th>
-                    <th scope="col"><span class="visually-hidden">Tick off</span></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${rows
-                    .map(({ payment, receipt, flag, expectedPesewas, differencePesewas }) => `
-                    <tr class="${payment.reconciled ? "ticked" : ""}">
-                      <td class="date">${shortDate(payment.date)}</td>
-                      <td>
-                        <span class="cell-main">${esc(methodLabel(payment.method))}</span>
-                        ${payment.reference ? `<br><span class="cell-sub mono">ref ${esc(payment.reference)}</span>` : ""}
-                      </td>
-                      <td class="hide-mobile">
-                        ${
-                          receipt
-                            ? `<span class="cell-main" style="font-size:17.5px">${esc(receipt.customer)}</span><br>
-                               <span class="cell-sub">${esc(receipt.number)}${expectedPesewas !== payment.amountPesewas ? ` · expected ${formatGHS(expectedPesewas)}` : ""}</span>`
-                            : `<span class="flag-note">Not linked to a receipt yet</span>`
-                        }
-                      </td>
-                      <td>
-                        <span class="stamp ${flag}">${flagLabel(flag)}</span>
-                        ${
-                          flag === "partial"
-                            ? `<br><span class="flag-note">${formatGHS(Math.abs(differencePesewas))} still owed</span>`
-                            : flag === "overpaid"
-                              ? `<br><span class="flag-note">${formatGHS(differencePesewas)} extra, keep as credit</span>`
-                              : flag === "unmatched"
-                                ? `<br><span class="flag-note">whose money is this?</span>`
-                                : ""
-                        }
-                      </td>
-                      <td class="amt paid num">${amt(payment.amountPesewas)}</td>
-                      <td>
-                        <div class="row-actions">
-                          ${
-                            !receipt
-                              ? `<button type="button" class="btn-text" data-action="link-payment" data-id="${payment.id}">Link receipt</button>`
-                              : ""
-                          }
-                          <button type="button" class="tick-btn" data-action="toggle-reconciled"
-                                  data-id="${payment.id}" aria-pressed="${payment.reconciled}">
-                            ${payment.reconciled ? "✓ Ticked off" : "Tick off"}
-                          </button>
-                          <button type="button" class="btn-text danger" data-action="delete-payment" data-id="${payment.id}">Delete</button>
-                        </div>
-                      </td>
-                    </tr>`)
-                    .join("")}
-                </tbody>
-              </table>
-              <div class="table-foot">
-                <span></span>
-                <span class="foot-total">Not yet ticked ${formatGHS(summary.unreconciledPesewas)}</span>
-              </div>
-            </div>`
-      }
-      <p class="section-note" style="margin-top:18px;max-width:720px">
-        Receipt payments appear here by themselves. Add statement credits
-        above, then link them once you know whose they are.
-      </p>
-    </section>
-  </div>`;
+    ${rows.length === 0
+      ? `<div class="card empty">
+           <h3>No electronic payments this month</h3>
+           <p>MoMo and bank payments land here, ready to tick off.</p>
+           <button type="button" class="btn" data-action="new-payment">Add statement payment</button>
+         </div>`
+      : `<div class="card card-clip"><div class="table-wrap">
+          <table class="data reconcile-table">
+            <thead><tr>
+              <th scope="col">Payment</th>
+              <th scope="col" class="hide-mobile">Against receipt</th>
+              <th scope="col">Check</th>
+              <th scope="col" class="num">Amount</th>
+              <th scope="col"><span class="visually-hidden">Actions</span></th>
+            </tr></thead>
+            <tbody>
+              ${rows.map(({ payment, receipt, flag, expectedPesewas, differencePesewas }) => `
+              <tr class="${payment.reconciled ? "ticked" : ""}">
+                <td><div class="entry">${receipt ? avatar(receipt.customer) : `<span class="av grey" aria-hidden="true">${icon("question", false)}</span>`}<div>
+                  <div class="who">${receipt ? esc(receipt.customer) : "No receipt yet"}</div>
+                  <div class="what">${shortDate(payment.date)} · ${esc(methodLabel(payment.method))}${payment.reference ? ` · <span class="mono">ref ${esc(payment.reference)}</span>` : ""}</div>
+                </div></div></td>
+                <td class="hide-mobile">${receipt
+                  ? `<span class="mono">${esc(receipt.number)}</span>${expectedPesewas !== payment.amountPesewas ? `<span class="flag-note">expected ${formatGHS(expectedPesewas)}</span>` : ""}`
+                  : `<span class="flag-note">Not linked to a receipt yet</span>`}</td>
+                <td><span class="pill ${flag}">${flag === "matched" ? icon("check") : flag === "unmatched" ? icon("question") : icon("clock")}${esc(flagLabel(flag))}</span>
+                  ${flag === "partial" ? `<span class="flag-note">${formatGHS(Math.abs(differencePesewas))} still owed</span>`
+                    : flag === "overpaid" ? `<span class="flag-note">${formatGHS(differencePesewas)} extra, keep as credit</span>`
+                    : flag === "unmatched" ? `<span class="flag-note">whose money is this?</span>` : ""}</td>
+                <td class="amt num">${amt(payment.amountPesewas)}</td>
+                <td><div class="row-actions">
+                  ${!receipt ? `<button type="button" class="btn-text" data-action="link-payment" data-id="${payment.id}">Link receipt</button>` : ""}
+                  <button type="button" class="tick-btn" data-action="toggle-reconciled" data-id="${payment.id}" aria-pressed="${payment.reconciled}">${payment.reconciled ? `${icon("check")}Ticked off` : "Tick off"}</button>
+                  <button type="button" class="btn-text danger" data-action="delete-payment" data-id="${payment.id}">Delete</button>
+                </div></td>
+              </tr>`).join("")}
+            </tbody>
+          </table>
+          <div class="table-foot"><span>Receipt payments appear here by themselves.</span><span class="foot-total">Not yet ticked ${formatGHS(summary.unreconciledPesewas)}</span></div>
+        </div></div>`}
+  </section>`;
 }
 
 // ---------- Month end view ----------
-
 
 function monthEndView() {
   const { stats, byMethod, byCategory, outstanding } = monthEndSummary(state, selectedMonth);
   const recon = reconciliationSummary(state, selectedMonth);
   return `
-  <div class="page">
-    ${pageHead(
-      `Ruling off ${esc(monthLabel(selectedMonth))}`,
-      `What was sold, what arrived, what went out.`,
-      `<button type="button" class="btn" data-action="print-month-end">Print report</button>`,
-    )}
+  ${pageHead(`Month end, ${esc(monthLabel(selectedMonth))}`, "What was sold, what arrived, what went out, and who still owes you.",
+    `<button type="button" class="btn" data-action="print-month-end">Print report</button>`)}
+  <div class="strip" aria-label="Month summary">
+    <div><p>Sales invoiced</p><b>${formatGHS(stats.salesPesewas)}</b></div>
+    <div><p>Collected</p><b>${formatGHS(stats.collectedPesewas)}</b></div>
+    <div><p>Expenses</p><b>${formatGHS(stats.expensesPesewas)}</b></div>
+    <div class="net"><p>Money left</p><b>${formatGHS(stats.netPesewas)}</b></div>
+  </div>
 
-    <div class="spread">
-      <section aria-label="Month summary">
-        <h2>${esc(monthLabel(selectedMonth))}, <span class="note">ruled off</span></h2>
-        <div class="acct">
-          <div class="row head-row"><span></span><span class="dots" style="border:none"></span><span class="amt">GH₵</span></div>
-          ${acctRow(`Sales invoiced (${stats.receiptCount} receipts)`, stats.salesPesewas)}
-          ${acctRow("Money collected", stats.collectedPesewas, "carbon")}
-          <div class="row redink"><span>Expenses paid (${stats.expenseCount} recorded)</span><span class="dots"></span><span class="amt">(${amt(stats.expensesPesewas)})</span></div>
-          <div class="row total"><span class="lbl">Net cash in hand</span><span class="dots"></span><span class="amt">${amt(stats.netPesewas)}</span></div>
-        </div>
-        <p class="export-links">Export CSV:
-          <button type="button" class="btn-text" data-action="export-summary">Summary</button> ·
-          <button type="button" class="btn-text" data-action="export-receipts">Receipts</button> ·
-          <button type="button" class="btn-text" data-action="export-expenses">Expenses</button>
-        </p>
-
-        <h2 style="margin-top:36px">Before you close the book</h2>
-        <div class="acct checklist">
-          <div class="row"><span><span class="tick ${recon.awaitingCount === 0 ? "done" : "todo"}">${recon.awaitingCount === 0 ? "✓" : "○"}</span> Tick off electronic payments</span><span class="dots"></span><span class="amt">${recon.awaitingCount === 0 ? "done" : `${recon.awaitingCount} left`}</span></div>
-          <div class="row"><span><span class="tick ${outstanding.length === 0 ? "done" : "todo"}">${outstanding.length === 0 ? "✓" : "○"}</span> Follow up outstanding balances</span><span class="dots"></span><span class="amt">${outstanding.length === 0 ? "done" : amt(stats.outstandingPesewas)}</span></div>
-        </div>
-      </section>
-
-      <div>
-        <section aria-label="By payment method">
-          <h2>Collected by method</h2>
-          <div class="acct">
-            ${byMethod
-              .map((row) => {
-                const diff = row.salesPesewas - row.collectedPesewas;
-                const note = diff > 0 ? ` <span class="diff-note">${amt(diff)} short</span>` : diff < 0 ? ` <span class="diff-note">${amt(-diff)} over</span>` : "";
-                return `<div class="row"><span>${esc(row.label)}</span><span class="dots"></span><span class="amt"><span class="carbon">${amt(row.collectedPesewas)}</span>${note}</span></div>`;
-              })
-              .join("")}
-          </div>
-        </section>
-
-        <section aria-label="Expenses by category" style="margin-top:36px">
-          <h2>Expenses by category</h2>
-          ${
-            byCategory.length === 0
-              ? `<p class="section-note">No expenses recorded this month.</p>`
-              : `<div class="acct">
-                  ${byCategory.map((row) => acctRow(esc(row.category), row.totalPesewas, "redink")).join("")}
-                </div>`
-          }
-        </section>
+  <div class="spread">
+    <section class="card card-pad" aria-label="Before you close">
+      <h2>Before you close</h2>
+      <div class="kv checklist">
+        <div class="row"><span><span class="tick ${recon.awaitingCount === 0 ? "done" : ""}">${recon.awaitingCount === 0 ? icon("check") : icon("clock")}</span>Tick off electronic payments</span><span class="amt">${recon.awaitingCount === 0 ? "done" : `${recon.awaitingCount} left`}</span></div>
+        <div class="row"><span><span class="tick ${outstanding.length === 0 ? "done" : ""}">${outstanding.length === 0 ? icon("check") : icon("clock")}</span>Follow up outstanding balances</span><span class="amt">${outstanding.length === 0 ? "done" : formatGHS(stats.outstandingPesewas)}</span></div>
+        <div class="row"><span><span class="tick">${icon("download")}</span>Download a backup</span><button type="button" class="btn-text" data-action="export-json">Download</button></div>
       </div>
+      <p class="export-links">Export CSV
+        <button type="button" class="btn-text" data-action="export-summary">Summary</button>
+        <button type="button" class="btn-text" data-action="export-receipts">Receipts</button>
+        <button type="button" class="btn-text" data-action="export-expenses">Expenses</button>
+      </p>
+    </section>
+
+    <section class="card card-pad" aria-label="Collected by method">
+      <h2>Collected by method</h2>
+      <div class="kv">
+        ${byMethod.map((row) => {
+          const diff = row.salesPesewas - row.collectedPesewas;
+          const note = diff > 0 ? ` <span class="diff-note">${amt(diff)} short</span>` : diff < 0 ? ` <span class="diff-note">${amt(-diff)} over</span>` : "";
+          return `<div class="row"><span>${channelPill(row.method)}</span><span class="amt">${amt(row.collectedPesewas)}${note}</span></div>`;
+        }).join("")}
+      </div>
+    </section>
+  </div>
+
+  <div class="spread">
+    <section class="card card-pad" aria-label="Expenses by category">
+      <h2>Expenses by category</h2>
+      ${byCategory.length === 0
+        ? `<p class="section-note">No expenses recorded this month.</p>`
+        : `<div class="kv">${byCategory.map((row) =>
+            `<div class="row"><span>${esc(row.category)}</span><span class="amt">−${amt(row.totalPesewas)}</span></div>`).join("")}</div>`}
+    </section>
+
+    <section class="card card-pad" aria-label="Your data">
+      <h2>Your data</h2>
+      <p class="section-note">Stored only in this browser. Download a backup before clearing browser data or switching phones.</p>
+      <div class="data-actions">
+        <button type="button" class="btn ghost btn-small" data-action="export-json">Download backup</button>
+        <label class="btn ghost btn-small" for="import-file">Restore backup</label>
+        <input type="file" id="import-file" accept="application/json,.json" class="visually-hidden">
+      </div>
+      <div class="data-actions">
+        <button type="button" class="btn-text" data-action="reset-sample">Reset to sample data</button>
+        <button type="button" class="btn-text" data-action="start-fresh">Start with my business</button>
+      </div>
+    </section>
+  </div>
+
+  <section class="section" aria-labelledby="outstanding-heading">
+    <div class="sec-head">
+      <h2 id="outstanding-heading">Carried forward, still owed</h2>
+      <a class="more" href="#/owed">Open the owed inbox${icon("arrow")}</a>
     </div>
-
-    <section class="section" aria-labelledby="outstanding-heading">
-      <div class="section-head">
-        <h2 id="outstanding-heading">Carried forward, <span class="note">still owed</span></h2>
-      </div>
-      ${
-        outstanding.length === 0
-          ? `<p class="owed-note" style="padding-top:14px">Nobody owes you.</p>`
-          : `<div class="table-wrap">
-              <table class="data">
-                <thead><tr>
-                  <th scope="col">Date</th>
-                  <th scope="col">Customer</th>
-                  <th scope="col" class="num">Balance owed</th>
-                  <th scope="col"><span class="visually-hidden">Actions</span></th>
-                </tr></thead>
-                <tbody>
-                  ${outstanding
-                    .map(
-                      ({ receipt, balancePesewas }) => `
-                    <tr>
-                      <td class="date">${shortDate(receipt.date)}</td>
-                      <td><span class="cell-main">${esc(receipt.customer)}</span><br>
-                        <span class="cell-sub">${esc(receipt.number)}${receipt.phone ? ` · ${esc(formatPhone(receipt.phone))}` : ""}</span></td>
-                      <td class="amt bal num">${amt(balancePesewas)}</td>
-                      <td><div class="row-actions">
-                        <button type="button" class="btn-text" data-action="record-payment" data-id="${receipt.id}">Record payment</button>
-                        <button type="button" class="btn-text" data-action="view-receipt" data-id="${receipt.id}">View copy</button>
-                      </div></td>
-                    </tr>`,
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>`
-      }
-    </section>
-
-    <section class="section" aria-label="Your data">
-      <details class="quiet-details">
-        <summary>Your data <span class="note">stored only in this browser</span></summary>
-        <div class="spread" style="margin-top:14px">
-          <div>
-            <h3>Backup and restore</h3>
-            <p class="section-note" style="max-width:440px">Download a backup before clearing browser data.</p>
-            <div class="data-actions">
-              <button type="button" class="btn ghost btn-small" data-action="export-json">Download backup</button>
-              <label class="btn ghost btn-small" for="import-file" style="cursor:pointer">Restore backup</label>
-              <input type="file" id="import-file" accept="application/json,.json" class="visually-hidden">
-            </div>
-          </div>
-          <div>
-            <h3>Start over</h3>
-            <div class="data-actions">
-              <button type="button" class="btn ghost btn-small" data-action="reset-sample">Reset to sample data</button>
-              <button type="button" class="btn ghost btn-small" data-action="start-fresh">Start with my business</button>
-            </div>
-          </div>
-        </div>
-      </details>
-    </section>
-  </div>`;
+    ${outstanding.length === 0
+      ? `<div class="settled-strip">${icon("check", false)}Nobody owes you for ${esc(monthLabel(selectedMonth))}.</div>`
+      : `<div class="card card-clip"><div class="table-wrap">
+          <table class="data">
+            <thead><tr><th scope="col">Customer</th><th scope="col" class="hide-mobile">Receipt</th><th scope="col" class="num">Balance owed</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <tbody>
+              ${outstanding.map(({ receipt, balancePesewas }) => `
+              <tr>
+                <td><div class="entry">${avatar(receipt.customer)}<div>
+                  <div class="who">${esc(receipt.customer)}</div>
+                  <div class="what">${shortDate(receipt.date)} · ${ageLabel(receipt.date)}${receipt.phone ? ` · ${esc(formatPhone(receipt.phone))}` : ""}</div>
+                </div></div></td>
+                <td class="hide-mobile"><span class="mono">${esc(receipt.number)}</span></td>
+                <td class="amt owed-amt num">${amt(balancePesewas)}</td>
+                <td><div class="row-actions">
+                  <button type="button" class="btn-text" data-action="record-payment" data-id="${receipt.id}" aria-label="Record payment for ${esc(receipt.customer)}">Record</button>
+                  <button type="button" class="btn-text" data-action="view-receipt" data-id="${receipt.id}" aria-label="View copy for ${esc(receipt.customer)}">View</button>
+                </div></td>
+              </tr>`).join("")}
+            </tbody>
+          </table>
+        </div></div>`}
+  </section>`;
 }
 
 // ---------- Dialogs ----------
 
 function openDialog(html, { wide = false } = {}) {
   const root = document.getElementById("dialog-root");
-  root.innerHTML = `<dialog class="${wide ? "wide" : ""}" aria-modal="true">
+  root.innerHTML = `<dialog class="${wide ? "wide" : ""}" aria-modal="true" aria-labelledby="dialog-title">
     <div class="dialog-body">${html}</div>
   </dialog>`;
   const dialog = root.querySelector("dialog");
@@ -807,7 +830,13 @@ function openDialog(html, { wide = false } = {}) {
     if (event.target === dialog) dialog.close();
   });
   dialog.showModal();
-  const first = dialog.querySelector("[data-autofocus]") || dialog.querySelector("input, select, textarea, button");
+  // Focus the first field, or the primary action in a view dialog.
+  // Never the close button: a ring on it reads as an error state.
+  const first =
+    dialog.querySelector("[data-autofocus]") ||
+    dialog.querySelector("input, select, textarea") ||
+    dialog.querySelector(".dialog-actions .btn") ||
+    dialog.querySelector("button");
   if (first) first.focus();
   return dialog;
 }
@@ -816,7 +845,7 @@ function dialogHead(title, sub) {
   return `
     <div class="dialog-head">
       <div>
-        <h2>${esc(title)}</h2>
+        <h2 id="dialog-title">${esc(title)}</h2>
         ${sub ? `<p class="dialog-sub">${esc(sub)}</p>` : ""}
       </div>
       <button type="button" class="icon-btn" data-close aria-label="Close">
@@ -953,7 +982,7 @@ function openReceiptForm(existing = null) {
 
       ${
         isEdit
-          ? `<p class="card-note" style="color: var(--ink-faint);font-style:italic">Recorded payments so far: <strong>${formatGHS(paidSoFar)}</strong>.</p>`
+          ? `<p class="card-note">Recorded payments so far: <strong>${formatGHS(paidSoFar)}</strong>.</p>`
           : `<div class="form-grid">
                <div class="field">
                  <label for="field-payment-state">Has the customer paid?</label>
@@ -1174,7 +1203,7 @@ function receiptPaperHtml(receipt) {
           </div>
           <div>
             <p class="receipt-kicker">Receipt</p>
-            <p class="who mono" style="font-size:17px">${esc(receipt.number)}</p>
+            <p class="who mono">${esc(receipt.number)}</p>
             <p class="detail">${formatDate(receipt.date)} · ${esc(methodLabel(receipt.method))}</p>
           </div>
         </div>
@@ -1194,7 +1223,7 @@ function receiptPaperHtml(receipt) {
         <div class="receipt-totals">
           <div class="acct">
             ${totals.discountPesewas > 0 || totals.taxPesewas > 0 ? acctRow("Subtotal", totals.subtotalPesewas) : ""}
-            ${totals.discountPesewas > 0 ? `<div class="row redink"><span>Discount</span><span class="dots"></span><span class="amt">−${amt(totals.discountPesewas)}</span></div>` : ""}
+            ${totals.discountPesewas > 0 ? `<div class="row"><span>Discount</span><span class="dots"></span><span class="amt">−${amt(totals.discountPesewas)}</span></div>` : ""}
             ${totals.taxPesewas > 0 ? acctRow(`Tax (${esc(totals.taxRatePercent)}%)`, totals.taxPesewas) : ""}
             <div class="row total"><span class="lbl">Total</span><span class="dots"></span><span class="amt">${formatGHS(totals.totalPesewas)}</span></div>
           </div>
@@ -1219,7 +1248,7 @@ function receiptPaperHtml(receipt) {
                 : ""
             : ""
         }
-        <span class="stamp big ${status}">${statusLabel(status)}</span>
+        <p class="stamp">${statusPill(status)}</p>
         <p class="receipt-thanks">Thank you.</p>
       </div>
 
@@ -1287,9 +1316,9 @@ function monthEndPrintHtml() {
     <p class="print-meta">Month-end report${state.sample ? " (sample data)" : ""} · Generated ${formatDate(todayString())}</p>
     <div class="acct">
       ${acctRow(`Sales invoiced (${stats.receiptCount} receipts)`, stats.salesPesewas)}
-      ${acctRow("Money collected", stats.collectedPesewas, "carbon")}
-      <div class="row redink"><span>Expenses paid (${stats.expenseCount} recorded)</span><span class="dots"></span><span class="amt">(${amt(stats.expensesPesewas)})</span></div>
-      ${acctRow("Still owed by customers", stats.outstandingPesewas, "redink")}
+      ${acctRow("Money collected", stats.collectedPesewas)}
+      <div class="row"><span>Expenses paid (${stats.expenseCount} recorded)</span><span class="dots"></span><span class="amt">(${amt(stats.expensesPesewas)})</span></div>
+      ${acctRow("Still owed by customers", stats.outstandingPesewas)}
       <div class="row total"><span class="lbl">Net cash in hand</span><span class="dots"></span><span class="amt">${amt(stats.netPesewas)}</span></div>
     </div>
     <h2>Collected by method</h2>
@@ -1629,6 +1658,8 @@ function render() {
   view.innerHTML =
     route === "receipts"
       ? receiptsView()
+      : route === "owed"
+        ? owedView()
       : route === "expenses"
         ? expensesView()
         : route === "reconciliation"
@@ -1720,6 +1751,10 @@ document.addEventListener("click", (event) => {
   const payment = id ? state.payments.find((p) => p.id === id) : null;
 
   switch (action) {
+    case "select-inbox":
+      inboxSel = id;
+      render();
+      break;
     case "new-receipt":
       openReceiptForm();
       break;
